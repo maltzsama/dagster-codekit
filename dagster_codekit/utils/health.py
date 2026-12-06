@@ -13,18 +13,21 @@ async def wait_for_grpc_server(
     host: str, port: int, timeout: int, use_tls: bool = False, check_interval: float = 2.0
 ) -> bool:
     """
-    Polls a gRPC server until it reports SERVING or timeout expires.
+    Polls a gRPC server until it reports SERVING or the timeout expires.
+
+    Uses the standard ``grpc.health.v1.Health`` protocol (public), not any
+    Dagster-internal interface.
     """
     target = f"{host}:{port}"
-    deadline = asyncio.get_event_loop().time() + timeout
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     attempt = 0
 
     logger.info("grpc_health_check_start", target=target, timeout=timeout, tls=use_tls)
 
-    while asyncio.get_event_loop().time() < deadline:
+    while loop.time() < deadline:
         attempt += 1
         try:
-
             if use_tls:
                 credentials = grpc.ssl_channel_credentials()
                 channel = grpc.aio.secure_channel(target, credentials)
@@ -34,7 +37,6 @@ async def wait_for_grpc_server(
             async with channel:
                 stub = health_pb2_grpc.HealthStub(channel)
 
-                # Call Check()
                 response = await stub.Check(
                     health_pb2.HealthCheckRequest(service=""),
                     timeout=check_interval,
@@ -79,7 +81,6 @@ async def wait_for_grpc_server(
                 logger.debug("grpc_check_retry", code=code.name, details=str(e))
 
         except Exception as e:
-
             logger.warning("grpc_check_exception", error=str(e))
 
         await asyncio.sleep(check_interval)

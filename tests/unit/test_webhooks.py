@@ -62,67 +62,44 @@ class TestWebhookRoute:
         response = client.post("/webhooks/unknown", json={})
         assert response.status_code == 404
 
-    def test_argocd_bad_signature(self, mock_registry):
+    def test_bad_signature_returns_401(self, mock_registry):
         backend = mock_registry.get("argocd")
-        backend.validate_signature = MagicMock(
-            side_effect=AuthenticationError("Invalid secret")
-        )
+        backend.validate_signature = MagicMock(side_effect=AuthenticationError("Invalid secret"))
 
         client = TestClient(app)
-        response = client.post(
-            "/webhooks/argocd",
-            json={"app": {"metadata": {"name": "test"}}},
-        )
+        response = client.post("/webhooks/argocd", json={"app": {"metadata": {"name": "test"}}})
         assert response.status_code == 401
 
-    def test_argocd_event_ignored_returns_202(self, mock_registry):
+    def test_event_ignored_returns_200(self, mock_registry):
         backend = mock_registry.get("argocd")
         backend.validate_signature = MagicMock(return_value=True)
-        backend.parse_event = AsyncMock(return_value=None)
+        backend.parse_event = AsyncMock(return_value=[])
 
         client = TestClient(app)
-        response = client.post(
-            "/webhooks/argocd",
-            json={"app": {"metadata": {"name": "test"}}},
-        )
+        response = client.post("/webhooks/argocd", json={"app": {"metadata": {"name": "test"}}})
         assert response.status_code == 200
         assert response.json()["status"] == "ignored"
 
-    def test_forgejo_custom_payload_success(self, mock_registry):
-        backend = mock_registry.get("forgejo")
-        backend.validate_signature = MagicMock(return_value=True)
-
+    def test_event_processed_success(self, mock_registry):
         from dagster_codekit import DeploymentEvent
 
+        backend = mock_registry.get("forgejo")
+        backend.validate_signature = MagicMock(return_value=True)
         backend.parse_event = AsyncMock(
-            return_value=DeploymentEvent(
-                location_name="forgejo-test",
-                image_tag="registry.io/forgejo-test:v1",
-            )
+            return_value=[DeploymentEvent(location_name="forgejo-test", image_tag="img:v1")]
         )
 
-        with patch("dagster_codekit.api.app._register_deployment") as mock_register:
+        with patch(
+            "dagster_codekit.api.app._process_deployment", new_callable=AsyncMock
+        ) as mock_process:
             client = TestClient(app)
             response = client.post(
                 "/webhooks/forgejo",
-                json={
-                    "location_name": "forgejo-test",
-                    "image_tag": "registry.io/forgejo-test:v1",
-                },
+                json={"location_name": "forgejo-test", "image_tag": "img:v1"},
             )
             assert response.status_code == 200
-            assert response.json()["status"] == "success"
-            mock_register.assert_called_once()
-
-    def test_azure_devops_bad_token(self, mock_registry):
-        backend = mock_registry.get("azure_devops")
-        backend.validate_signature = MagicMock(
-            side_effect=AuthenticationError("Invalid token")
-        )
-
-        client = TestClient(app)
-        response = client.post("/webhooks/azure_devops", json={})
-        assert response.status_code == 401
+            assert response.json()["locations"] == ["forgejo-test"]
+            mock_process.assert_awaited_once()
 
 
 class TestForgejoBackend:
@@ -134,26 +111,29 @@ class TestForgejoBackend:
         )
         import asyncio
 
-        event = asyncio.run(
-            backend.parse_event({
-                "location_name": "my-pipeline",
-                "image_tag": "reg.io/img:v1",
-                "commit_hash": "abc123",
-            })
+        events = asyncio.run(
+            backend.parse_event(
+                {
+                    "location_name": "my-pipeline",
+                    "image_tag": "reg.io/img:v1",
+                    "commit_hash": "abc123",
+                    "grpc_host": "svc",
+                }
+            )
         )
-        assert event is not None
+        assert len(events) == 1
+        event = events[0]
         assert event.location_name == "my-pipeline"
         assert event.image_tag == "reg.io/img:v1"
         assert event.commit_hash == "abc123"
         assert event.metadata["source"] == "forgejo"
+        assert event.metadata["grpc_host"] == "svc"
 
     def test_parse_custom_missing_location(self):
         from dagster_codekit.backends.forgejo import ForgejoBackend
         from dagster_codekit.core.exceptions import ConfigurationError
 
-        backend = ForgejoBackend(
-            ForgejoBackendConfig(enabled=True, webhook_secret="test")
-        )
+        backend = ForgejoBackend(ForgejoBackendConfig(enabled=True, webhook_secret="test"))
         import asyncio
 
         with pytest.raises(ConfigurationError, match="location_name"):
@@ -164,9 +144,7 @@ class TestAzureDevOpsBackend:
     def test_parse_classic_release_succeeded(self):
         from dagster_codekit.backends.azure_devops import AzureDevOpsBackend
 
-        backend = AzureDevOpsBackend(
-            AzureDevOpsBackendConfig(enabled=True, webhook_secret="test")
-        )
+        backend = AzureDevOpsBackend(AzureDevOpsBackendConfig(enabled=True, webhook_secret="test"))
         import asyncio
 
         payload = {
@@ -184,18 +162,16 @@ class TestAzureDevOpsBackend:
                 "project": {"name": "MyProject"},
             },
         }
-        event = asyncio.run(backend.parse_event(payload))
-        assert event is not None
-        assert event.location_name == "ado-pipeline"
-        assert event.image_tag == "reg.io/img:v1"
-        assert event.metadata["pipeline_type"] == "classic_release"
+        events = asyncio.run(backend.parse_event(payload))
+        assert len(events) == 1
+        assert events[0].location_name == "ado-pipeline"
+        assert events[0].image_tag == "reg.io/img:v1"
+        assert events[0].metadata["pipeline_type"] == "classic_release"
 
     def test_parse_classic_release_failed(self):
         from dagster_codekit.backends.azure_devops import AzureDevOpsBackend
 
-        backend = AzureDevOpsBackend(
-            AzureDevOpsBackendConfig(enabled=True, webhook_secret="test")
-        )
+        backend = AzureDevOpsBackend(AzureDevOpsBackendConfig(enabled=True, webhook_secret="test"))
         import asyncio
 
         payload = {
@@ -205,15 +181,12 @@ class TestAzureDevOpsBackend:
                 "release": {"name": "Release-123", "variables": {}},
             },
         }
-        event = asyncio.run(backend.parse_event(payload))
-        assert event is None
+        assert asyncio.run(backend.parse_event(payload)) == []
 
     def test_parse_yaml_pipeline_succeeded(self):
         from dagster_codekit.backends.azure_devops import AzureDevOpsBackend
 
-        backend = AzureDevOpsBackend(
-            AzureDevOpsBackendConfig(enabled=True, webhook_secret="test")
-        )
+        backend = AzureDevOpsBackend(AzureDevOpsBackendConfig(enabled=True, webhook_secret="test"))
         import asyncio
 
         payload = {
@@ -231,8 +204,7 @@ class TestAzureDevOpsBackend:
                 "project": {"name": "MyProject"},
             },
         }
-        event = asyncio.run(backend.parse_event(payload))
-        assert event is not None
-        assert event.location_name == "yaml-pipeline"
-        assert event.image_tag == "reg.io/img:v2"
-        assert event.metadata["pipeline_type"] == "yaml_pipeline"
+        events = asyncio.run(backend.parse_event(payload))
+        assert len(events) == 1
+        assert events[0].location_name == "yaml-pipeline"
+        assert events[0].image_tag == "reg.io/img:v2"

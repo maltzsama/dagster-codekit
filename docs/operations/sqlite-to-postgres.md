@@ -1,14 +1,13 @@
 # Migrating from SQLite to Postgres
 
 This guide covers migrating an existing CodeKit SQLite database to Postgres,
-preserving all code location registrations and snapshot history.
+preserving code locations and their deployment history.
 
 ## Why migrate?
 
-SQLite is safe for single-replica/local use only. When scaling the proxy beyond
-one replica (e.g., setting `spec.replicas > 1` in Kubernetes), each pod would
-have its own local filesystem, leading to divergent snapshot history per pod.
-Postgres provides a shared, multi-replica-safe database backend.
+SQLite is safe for single-replica/local use only. When running more than one CodeKit
+replica (e.g. `spec.replicas > 1` in Kubernetes), each pod would have its own local
+filesystem and divergent history. Postgres is a shared, multi-replica-safe backend.
 
 ## Procedure
 
@@ -20,11 +19,9 @@ With your current SQLite-based CodeKit running:
 dagster-codekit db export --config config.yaml --output codekit_export.jsonl
 ```
 
-This produces a JSON-lines file containing all `CodeLocation` and `Snapshot` rows.
+This produces a JSON-lines file containing `CodeLocation` and `Deployment` rows.
 
 ### 2. Prepare Postgres
-
-Create a Postgres database:
 
 ```sql
 CREATE DATABASE codekit;
@@ -70,8 +67,8 @@ After migration, verify row counts match:
 
 ```bash
 # SQLite
-sqlite3 codekit.db "SELECT COUNT(*) FROM codelocation; SELECT COUNT(*) FROM snapshot;"
+sqlite3 codekit.db "SELECT COUNT(*) FROM codelocation; SELECT COUNT(*) FROM deployment;"
 
 # Postgres
-psql -U codekit -c "SELECT COUNT(*) FROM codelocation; SELECT COUNT(*) FROM snapshot;"
+psql -U codekit -c "SELECT COUNT(*) FROM codelocation; SELECT COUNT(*) FROM deployment;"
 ```

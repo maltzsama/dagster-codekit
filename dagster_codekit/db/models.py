@@ -1,5 +1,4 @@
 import datetime
-import json
 import os
 from contextlib import contextmanager
 from urllib.parse import urlparse
@@ -28,28 +27,16 @@ class BaseModel(Model):
 class CodeLocation(BaseModel):
     name = CharField(unique=True, index=True)
     description = TextField(null=True)
-    image = CharField(help_text="Imagem Docker padrão/atual")
-    namespace = CharField(default="dagster")
-    k8s_config = TextField(null=True, help_text="JSON with per-location K8s overrides")
+    image = CharField(null=True, help_text="Current image tag")
     created_at = DateTimeField(default=datetime.datetime.utcnow)
     updated_at = DateTimeField(default=datetime.datetime.utcnow)
 
-    def get_k8s_overrides(self) -> dict:
-        if self.k8s_config:
-            try:
-                return json.loads(self.k8s_config)
-            except (json.JSONDecodeError, TypeError):
-                return {}
-        return {}
 
-    def set_k8s_overrides(self, overrides: dict) -> None:
-        self.k8s_config = json.dumps(overrides) if overrides else None
+class Deployment(BaseModel):
+    """Deployment history used for observability (and future rollback)."""
 
-
-class Snapshot(BaseModel):
-    location = ForeignKeyField(CodeLocation, backref="snapshots")
-    content_json = TextField()
-    image_tag = CharField()
+    location = ForeignKeyField(CodeLocation, backref="deployments")
+    image_tag = CharField(null=True)
     commit_hash = CharField(null=True)
     created_at = DateTimeField(default=datetime.datetime.utcnow)
 
@@ -111,7 +98,7 @@ def _check_sqlite_replica_safety(url: str):
     replica_count = int(os.environ.get("CODEKIT_REPLICA_COUNT", "0"))
     if replica_count > 1:
         raise RuntimeError(
-            "SQLite is not safe with multiple proxy replicas (CODEKIT_REPLICA_COUNT > 1). "
+            "SQLite is not safe with multiple codekit replicas (CODEKIT_REPLICA_COUNT > 1). "
             "Use the 'postgres' extra and set database.url to a Postgres connection string. "
             "See docs/operations/sqlite-to-postgres.md for migration instructions."
         )
@@ -120,7 +107,7 @@ def _check_sqlite_replica_safety(url: str):
         logger.warning(
             "sqlite_single_replica_warning",
             msg="SQLite is configured. This is safe for single-replica/local use only. "
-                "Set CODEKIT_REPLICA_COUNT env var if running in Kubernetes.",
+            "Set CODEKIT_REPLICA_COUNT env var if running in Kubernetes.",
         )
 
 
@@ -142,7 +129,7 @@ def run_migrations():
 
     auto = os.environ.get("CODEKIT_AUTO_CREATE_MIGRATION", "0") == "1"
     if auto and not router.done:
-        router.create(auto=[CodeLocation, Snapshot])
+        router.create(auto=[CodeLocation, Deployment])
 
     migrations = router.run()
     logger.info("migrations_applied", count=len(migrations), names=migrations)

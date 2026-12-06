@@ -39,7 +39,6 @@ classifiers = [
 
 # DEPENDENCIES
 dependencies = [
-    "dagster>=1.12,<1.13",
     "fastapi>=0.115.0,<0.116.0",
     "starlette>=0.37.2,<0.39.0",
     "uvicorn[standard]>=0.40.0",
@@ -48,7 +47,6 @@ dependencies = [
     "click>=8.3.1",
     "pydantic>=2.12.5",
     "pyyaml>=6.0.3",
-    "ruamel.yaml>=0.19.1",
     "structlog>=25.5.0",
     "httpx>=0.28.1",
     "grpcio>=1.78.0",
@@ -58,12 +56,8 @@ dependencies = [
 
 # OPTIONAL DEPENDENCIES (Extras)
 [project.optional-dependencies]
-kubernetes = [
-    "kubernetes>=35.0.0",
-]
-
 postgres = [
-    "psycopg2-binary>=2.9.0",   # Added for Production Database
+    "psycopg2-binary>=2.9.0",   # Production database
 ]
 
 # CLI ENTRYPOINT

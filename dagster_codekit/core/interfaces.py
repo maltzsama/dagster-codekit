@@ -1,6 +1,4 @@
-"""
-Core interfaces for dagster-codekit backends.
-"""
+"""Core interfaces for dagster-codekit backends."""
 
 from abc import ABC, abstractmethod
 from typing import Any
@@ -13,10 +11,13 @@ from dagster_codekit import DeploymentEvent
 class BackendPlugin(ABC):
     """
     Abstract base class for CI/CD backend plugins.
-    Responsible for parsing webhooks and detecting deployments.
+
+    A backend validates an incoming webhook and turns it into zero or more
+    ``DeploymentEvent``s. The readiness check and reload are handled centrally
+    by the API server, so backends stay dumb.
     """
 
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: Any):
         self.config = config
 
     @abstractmethod
@@ -25,25 +26,20 @@ class BackendPlugin(ABC):
         pass
 
     @abstractmethod
-    def validate_signature(self, request: Request) -> bool:
+    def validate_signature(self, request: Request, body: bytes = b"") -> bool:
         """
-        Validate webhook signature using HMAC or token.
-        Raises AuthenticationError if invalid.
+        Validate the webhook signature/token.
+
+        ``body`` is the raw request body (needed for HMAC signatures such as
+        GitHub's ``X-Hub-Signature-256``). Raises ``AuthenticationError`` if invalid.
         """
         pass
 
     @abstractmethod
-    async def parse_event(self, payload: dict[str, Any]) -> DeploymentEvent | None:
+    async def parse_event(self, payload: dict[str, Any]) -> list[DeploymentEvent]:
         """
-        Parse webhook payload into a standardized DeploymentEvent.
-        Returns None if the event should be ignored.
-        """
-        pass
+        Parse the webhook payload into ``DeploymentEvent``s.
 
-    @abstractmethod
-    async def wait_ready(self, event: DeploymentEvent) -> bool:
-        """
-        Wait for the deployment to become healthy (e.g., gRPC check).
-        Returns True if ready, False if timeout.
+        Returns an empty list when the event should be ignored.
         """
         pass

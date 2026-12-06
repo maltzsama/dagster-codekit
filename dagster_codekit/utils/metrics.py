@@ -8,26 +8,15 @@ deployments_total = Counter(
     ["location"],
 )
 
-runs_launched_total = Counter(
-    "codekit_runs_launched_total",
-    "Total number of runs launched",
-    ["location", "launcher"],
-)
-
-grpc_requests_total = Counter(
-    "codekit_grpc_requests_total",
-    "Total number of gRPC requests served",
-    ["method"],
+reloads_total = Counter(
+    "codekit_reloads_total",
+    "Total number of code location reloads",
+    ["location", "status"],
 )
 
 locations_count = Gauge(
     "codekit_locations_count",
     "Number of registered code locations",
-)
-
-snapshots_count = Gauge(
-    "codekit_snapshots_count",
-    "Total number of snapshots stored",
 )
 
 
