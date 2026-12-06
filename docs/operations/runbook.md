@@ -41,79 +41,60 @@ psql -U codekit -h <host> codekit < /backups/codekit-20250101.sql
 dagster-codekit db migrate --config config.yaml
 ```
 
-**Important:** Pause CI/CD deploys during the restore window. Deploys that happen
-against the old database during the backup will not be in the backup file.
+**Important:** Pause CI/CD deploys during the restore window.
 
-## gRPC proxy is down
+## A deploy did not reload the location
 
-If the Dagster webserver reports `DagsterUserCodeUnreachableError` for a code
-location served by CodeKit:
+The `/deploy` and `/webhooks/*` endpoints return `502` when the reload fails, with
+the reason. If a deploy went through but the location still serves old code:
 
-1. Check CodeKit's health:
+1. Confirm the location is registered in the Dagster `workspace.yaml`:
    ```bash
-   curl http://codekit:8000/health
+   curl -s "$DAGSTER_URL/graphql" -H 'Content-Type: application/json' \
+     -d '{"query":"{ locationStatusesOrError { __typename ... on WorkspaceLocationStatusEntries { entries { name loadStatus } } } }"}'
    ```
-   A healthy response includes `database` and `grpc_proxy` checks.
+   CodeKit reloads **registered** locations; it does not register new ones.
 
-2. Check gRPC connectivity from the webserver pod:
+2. Check the location's own status. `ERROR` means the code server failed to load
+   the new code — check the code server logs, not CodeKit.
+
+3. Trigger a manual reload to isolate the problem:
    ```bash
-   kubectl exec -it deploy/dagster-webserver -- grpcurl -plaintext codekit:4000 dagster_api.DagsterApi/Ping
+   curl -s "$DAGSTER_URL/graphql" -H 'Content-Type: application/json' \
+     -d '{"query":"mutation { reloadRepositoryLocation(repositoryLocationName: \"analytics\") { __typename } }"}'
    ```
+   If this fails too, the issue is in Dagster / the code server, not CodeKit.
 
-3. If the proxy is healthy but the webserver can't reach it, check:
-   - Network policies allowing port 4000 between webserver and codekit namespaces
-   - DNS resolution of the codekit Service name from the webserver pod
+## CodeKit cannot reach the Dagster webserver
 
-4. Safe restart procedure (no data loss — all state is in the database):
+`GET /health` reports `dagster_webserver.ok=false` when `webserver_url` is wrong or
+the webserver is down.
+
+1. Check connectivity from the CodeKit pod:
    ```bash
-   kubectl rollout restart deployment/codekit -n dagster
+   curl -f http://dagster-webserver:3000/server_info
    ```
-
-## A run is stuck
-
-If a launched K8s Job is stuck (CancelExecution in the UI failed or K8s API was
-unavailable when cancellation was attempted):
-
-1. Identify the stuck job:
-   ```bash
-   kubectl get jobs -n dagster -l dagster/run-id=<run-id>
-   ```
-
-2. Manual cleanup (last resort — try CancelExecution first):
-   ```bash
-   kubectl delete job dagster-run-<run-id> -n dagster
-   ```
-
-   This deletes the Job and its associated Pods. The Dagster instance will
-   see the run as `CANCELED` after the next status poll.
+2. If Dagster sits behind `dagster-authkit`, make sure `dagster.webserver_auth` is set
+   (e.g. `type: dagster_cloud` with the service token) and that the token's role can
+   execute `reloadRepositoryLocation` (`DAGSTER_AUTH_SERVICE_TOKEN_ROLE=ADMIN`).
 
 ## Rolling out a schema migration
 
 When upgrading CodeKit to a version that introduces a new database migration:
 
-1. **Before rollout:** Run migrations explicitly (avoids N replicas racing):
+1. **Before rollout:** run migrations explicitly (avoids N replicas racing):
    ```bash
    dagster-codekit db migrate --config config.yaml
    ```
 
 2. **If a migration fails partway:** peewee-migrate runs each migration in a
-   transaction. A failed migration rolls back to the last successful state.
-   Check logs for the specific error, fix the issue (e.g., missing dependency),
-   and re-run.
-
-3. **Rolling back a migration:**
-   ```bash
-   # List applied migrations
-   ls migrations/
-
-   # Rollback the last migration
-   dagster-codekit db rollback --config config.yaml
-   ```
+   transaction, so a failed migration rolls back to the last successful state.
+   Check logs, fix the issue, and re-run.
 
 ## Database health check
 
-The `/health/ready` endpoint verifies database connectivity. Monitor this in
-your pod's readiness probe:
+The `/health/ready` endpoint verifies database connectivity. Use it as the pod's
+readiness probe:
 
 ```yaml
 readinessProbe:
@@ -124,6 +105,5 @@ readinessProbe:
   periodSeconds: 10
 ```
 
-If `/health/ready` returns 503, the database is unreachable — the pod will
-be removed from the Service and stop receiving traffic until connectivity
-is restored.
+If `/health/ready` returns 503, the database is unreachable and the pod is removed
+from the Service until connectivity is restored.
