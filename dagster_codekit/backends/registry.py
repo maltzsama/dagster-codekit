@@ -15,15 +15,23 @@ class BackendRegistry:
     def _init_backends(self, config: BackendsConfig) -> None:
         if config.argocd.enabled:
             from dagster_codekit.backends.argocd import ArgoCDBackend
+
             self._backends["argocd"] = ArgoCDBackend(config.argocd)
 
-        if hasattr(config, "forgejo") and config.forgejo.enabled:
+        if config.forgejo.enabled:
             from dagster_codekit.backends.forgejo import ForgejoBackend
+
             self._backends["forgejo"] = ForgejoBackend(config.forgejo)
 
-        if hasattr(config, "azure_devops") and config.azure_devops.enabled:
+        if config.azure_devops.enabled:
             from dagster_codekit.backends.azure_devops import AzureDevOpsBackend
+
             self._backends["azure_devops"] = AzureDevOpsBackend(config.azure_devops)
+
+        if config.github.enabled:
+            from dagster_codekit.backends.github import GitHubBackend
+
+            self._backends["github"] = GitHubBackend(config.github)
 
     def get(self, name: str) -> BackendPlugin | None:
         return self._backends.get(name)

@@ -1,21 +1,17 @@
 """
-dagster-codekit - Serverless Metadata Control Plane for Dagster OSS.
+dagster-codekit - Deploy automation for Dagster OSS.
 
-Decouples Code Definitions (CI/CD) from Execution (Kubernetes), enabling
-"Zero-Infrastructure" deployments via a gRPC Proxy architecture.
+Reloads Dagster code locations after a deploy, using only the public Dagster
+GraphQL API (no Dagster internals). Sits beside Dagster the same way
+dagster-authkit sits in front of its webserver.
 
 Components:
-- CLI: Extracts metadata snapshots during CI/CD.
-- Proxy: Serves metadata to Dagster Webserver without loading user code.
-- Launcher: Spawns ephemeral Kubernetes jobs for execution.
+- API: receives deploy webhooks, health-checks the code server, reloads and verifies.
+- Backends: ArgoCD, GitHub, Forgejo, Azure DevOps.
 """
 
 from dagster_codekit.__version__ import __version__
-
-# Os schemas usados na comunicação CI <-> Proxy
 from dagster_codekit.api.schemas import DeploymentEvent
-
-# Exceptions que podem estourar no cliente (CLI)
 from dagster_codekit.core.exceptions import (
     AuthenticationError,
     CodekitError,

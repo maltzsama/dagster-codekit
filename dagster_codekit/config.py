@@ -1,17 +1,24 @@
+"""Configuration models and loader for dagster-codekit.
+
+Two distinct auth concerns live here:
+
+* ``ServerAuthConfig``    -- inbound: authenticate callers of codekit's own API.
+* ``WebserverAuthConfig`` -- outbound: authenticate codekit to the Dagster webserver
+  when calling the public GraphQL ``reloadRepositoryLocation`` mutation.
+"""
+
 import os
 import sys
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"
-    port: int = Field(8000, description="HTTP API port (FastAPI) for CI/CD pushes")
-    grpc_port: int = Field(4000, description="gRPC proxy port for Dagster webserver")
-    workers: int = Field(4, ge=1, description="ThreadPool workers for gRPC server")
+    port: int = Field(8000, description="HTTP API port for CI/CD pushes")
 
 
 class DatabaseConfig(BaseModel):
@@ -20,102 +27,131 @@ class DatabaseConfig(BaseModel):
     max_overflow: int = 10
 
 
-class K8sConfig(BaseModel):
-    namespace: str = Field("dagster", description="Kubernetes namespace to spawn jobs into")
-    service_account: str = Field(
-        "dagster", description="Service account with permissions to access storage/DB"
-    )
-    image_pull_policy: Literal["Always", "IfNotPresent", "Never"] = "Always"
-    ttl_seconds_after_finished: int = Field(
-        300, description="Auto-cleanup jobs after N seconds"
-    )
-    forward_env_vars: list[str] = Field(
-        default=[
-            "DAGSTER_POSTGRES_USER",
-            "DAGSTER_POSTGRES_PASSWORD",
-            "DAGSTER_POSTGRES_DB",
-            "DAGSTER_POSTGRES_HOSTNAME",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "CEPH_ENDPOINT_URL",
-            "CEPH_BUCKET_NAME",
-        ],
-        description="Environment variables forwarded from proxy to worker jobs",
-    )
+class WebserverAuthConfig(BaseModel):
+    """Outbound auth used to call the Dagster webserver GraphQL API."""
+
+    type: Literal["none", "header", "bearer", "basic", "dagster_cloud"] = "none"
+    header_name: str | None = None
+    token_env: str | None = None
+    token: str | None = None
+    username: str | None = None
+    password_env: str | None = None
+    password: str | None = None
+    api_token_env: str | None = None
+    api_token: str | None = None
+
+    @model_validator(mode="after")
+    def _validate(self) -> "WebserverAuthConfig":
+        if self.type == "header":
+            if not self.header_name:
+                raise ValueError("auth.type='header' requires 'header_name'")
+            if not self.token and not self.token_env:
+                raise ValueError("auth.type='header' requires 'token_env' or 'token'")
+        elif self.type == "bearer":
+            if not self.token and not self.token_env:
+                raise ValueError("auth.type='bearer' requires 'token_env' or 'token'")
+        elif self.type == "basic":
+            if not self.username:
+                raise ValueError("auth.type='basic' requires 'username'")
+            if not self.password and not self.password_env:
+                raise ValueError("auth.type='basic' requires 'password_env' or 'password'")
+        elif self.type == "dagster_cloud":
+            if not self.api_token and not self.api_token_env:
+                raise ValueError("auth.type='dagster_cloud' requires 'api_token_env' or 'api_token'")
+        return self
 
 
-class DockerConfig(BaseModel):
-    network: str = Field("host", description="Docker network mode")
-    auto_remove: bool = Field(True, description="Remove container after exit")
-    forward_env_vars: list[str] = Field(
-        default=[
-            "DAGSTER_POSTGRES_USER",
-            "DAGSTER_POSTGRES_PASSWORD",
-            "DAGSTER_POSTGRES_DB",
-            "DAGSTER_POSTGRES_HOSTNAME",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-        ],
-        description="Environment variables forwarded from proxy to worker container",
-    )
+class DagsterConfig(BaseModel):
+    """How codekit reaches the Dagster webserver (public GraphQL only)."""
+
+    webserver_url: str = Field("http://dagster-webserver:3000")
+    webserver_auth: WebserverAuthConfig = Field(default_factory=WebserverAuthConfig)
+    health_timeout: int = Field(30, ge=1, description="Seconds to wait for the code server gRPC health check")
+    health_interval: float = Field(1.0, gt=0)
+    grpc_tls: bool = Field(False, description="Use TLS for the gRPC health check")
+    reload_verify_timeout: int = Field(30, ge=1, description="Seconds to poll until the location reports LOADED")
+    reload_poll_interval: float = Field(1.0, gt=0)
+
+    @field_validator("webserver_url")
+    @classmethod
+    def _validate_url(cls, v: str) -> str:
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("webserver_url must start with http:// or https://")
+        return v.rstrip("/")
 
 
-class LauncherConfig(BaseModel):
-    enabled: bool = True
-    mode: Literal["k8s", "docker"] = Field("k8s", description="Use 'docker' for local dev")
-    k8s: K8sConfig = Field(default_factory=K8sConfig)
-    docker: DockerConfig = Field(default_factory=DockerConfig)
+# --- BACKENDS ---
 
 
 class ArgoCDBackendConfig(BaseModel):
     enabled: bool = False
-    webhook_secret: str = Field("", description="ArgoCD webhook HMAC secret")
-    grpc_timeout: int = Field(30, description="Seconds to wait for gRPC health check")
-    grpc_tls: bool = Field(False, description="Use TLS for gRPC connection")
-    check_interval: float = Field(1.0, description="Interval between gRPC health check retries")
+    webhook_secret: str = Field("", description="ArgoCD webhook secret")
 
 
 class ForgejoBackendConfig(BaseModel):
     enabled: bool = False
-    webhook_secret: str = Field("", description="Forgejo webhook HMAC-SHA256 secret")
+    webhook_secret: str = Field("", description="Forgejo webhook secret")
     payload_mode: Literal["custom", "native"] = Field(
-        "custom", description="Payload format: 'custom' (Actions step) or 'native' (webhook)"
+        "custom", description="'custom' (Actions step) or 'native' (webhook)"
     )
-    grpc_timeout: int = Field(30, description="Seconds to wait for gRPC health check")
-    grpc_tls: bool = Field(False, description="Use TLS for gRPC connection")
-    check_interval: float = Field(1.0, description="Interval between gRPC health check retries")
 
 
 class AzureDevOpsBackendConfig(BaseModel):
     enabled: bool = False
     webhook_secret: str = Field("", description="Static token for header-based auth")
     header_name: str = Field("X-Codekit-Webhook-Token", description="Header name for token check")
-    grpc_timeout: int = Field(30, description="Seconds to wait for gRPC health check")
-    grpc_tls: bool = Field(False, description="Use TLS for gRPC connection")
-    check_interval: float = Field(1.0, description="Interval between gRPC health check retries")
+
+
+class GitHubLocationConfig(BaseModel):
+    name: str = Field(..., description="Dagster code location name")
+    grpc_host: str = Field(..., description="gRPC host of the code server")
+    grpc_port: int = Field(4000, ge=1, le=65535)
+
+    @field_validator("grpc_host")
+    @classmethod
+    def _validate_host(cls, v: str) -> str:
+        if v.startswith(("http://", "https://")):
+            raise ValueError(f"grpc_host '{v}' should not include a protocol")
+        return v.strip()
+
+
+class GitHubRepositoryConfig(BaseModel):
+    repo: str = Field(..., description="Repository as 'owner/repo'")
+    locations: list[GitHubLocationConfig] = Field(default_factory=list)
+
+    @field_validator("repo")
+    @classmethod
+    def _validate_repo(cls, v: str) -> str:
+        if "/" not in v:
+            raise ValueError(f"Invalid repo '{v}', expected 'owner/repo'")
+        return v
+
+
+class GitHubBackendConfig(BaseModel):
+    enabled: bool = False
+    webhook_secret: str = Field("", description="GitHub webhook HMAC-SHA256 secret")
+    repositories: list[GitHubRepositoryConfig] = Field(default_factory=list)
 
 
 class BackendsConfig(BaseModel):
     argocd: ArgoCDBackendConfig = Field(default_factory=ArgoCDBackendConfig)
     forgejo: ForgejoBackendConfig = Field(default_factory=ForgejoBackendConfig)
     azure_devops: AzureDevOpsBackendConfig = Field(default_factory=AzureDevOpsBackendConfig)
+    github: GitHubBackendConfig = Field(default_factory=GitHubBackendConfig)
 
 
-class AuthConfig(BaseModel):
+class ServerAuthConfig(BaseModel):
+    """Inbound auth: authenticate callers of codekit's own API."""
+
     enabled: bool = False
     tokens: list[str] = Field(default_factory=list, description="List of valid Bearer tokens")
 
     @field_validator("tokens")
     @classmethod
-    def validate_tokens(cls, v, info):
+    def validate_tokens(cls, v: list[str], info) -> list[str]:
         if info.data.get("enabled") and not v:
             raise ValueError("Auth is enabled but no tokens were provided.")
         return v
-
-
-class LoggingConfig(BaseModel):
-    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
-    format: Literal["console", "json"] = "console"
 
 
 class RateLimitConfig(BaseModel):
@@ -128,12 +164,17 @@ class RateLimitConfig(BaseModel):
     key_by: Literal["token", "ip"] = Field("ip", description="Rate limit by 'token' or 'ip'")
 
 
+class LoggingConfig(BaseModel):
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    format: Literal["console", "json"] = "console"
+
+
 class Config(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
-    launcher: LauncherConfig = Field(default_factory=LauncherConfig)
+    dagster: DagsterConfig = Field(default_factory=DagsterConfig)
     backends: BackendsConfig = Field(default_factory=BackendsConfig)
-    auth: AuthConfig = Field(default_factory=AuthConfig)
+    auth: ServerAuthConfig = Field(default_factory=ServerAuthConfig)
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

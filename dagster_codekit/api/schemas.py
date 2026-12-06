@@ -4,11 +4,16 @@ from typing import Any
 
 @dataclass
 class DeploymentEvent:
+    """A deployment observed from CI/CD.
+
+    This is the contract between backends and the reload flow. It deliberately
+    carries only what the public-API reload path needs: which location to reload,
+    the gRPC target for the readiness check, and the image/commit for history.
+    """
+
     location_name: str
-    image_tag: str
-    snapshot_json: str | None = None
+    image_tag: str | None = None
     commit_hash: str | None = None
-    k8s_config: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -18,10 +23,7 @@ class DeploymentEvent:
 
 @dataclass
 class ValidationResult:
-    """
-    Result from a validator plugin.
-    Used by the ValidatorPlugin interface to signal success or failure.
-    """
+    """Result from a validator plugin."""
 
     success: bool
     message: str

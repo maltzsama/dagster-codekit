@@ -12,62 +12,36 @@ class CodekitError(Exception):
 
 
 class ConfigurationError(CodekitError):
-    """
-    Raised when configuration is invalid or incomplete.
-
-    Examples:
-    - Missing required fields in config.yaml
-    - Backend enabled but not configured
-    - Invalid repository format
-    """
+    """Raised when configuration is invalid or incomplete."""
 
     pass
 
 
 class ValidationError(CodekitError):
-    """
-    Raised when runtime validation fails.
-
-    Examples:
-    - Invalid webhook payload
-    - Repository not in config
-    - Missing required labels (ArgoCD)
-    """
+    """Raised when runtime validation fails (e.g. invalid webhook payload)."""
 
     pass
 
 
 class AuthenticationError(CodekitError):
-    """
-    Raised when authentication fails.
+    """Raised when authentication fails (webhook signature or Dagster auth)."""
 
-    Examples:
-    - Invalid webhook signature (HMAC)
-    - Dagster webserver rejected reload (401/403)
-    """
+    pass
+
+
+class ReloadError(CodekitError):
+    """Raised when a code location reload fails."""
 
     pass
 
 
 class TimeoutError(CodekitError):
-    """
-    Raised when operation times out.
-
-    Examples:
-    - gRPC server never became healthy
-    - Dagster reload timeout
-    """
+    """Raised when an operation times out (health check, reload verification)."""
 
     pass
 
 
 class ConnectionError(CodekitError):
-    """
-    Raised when cannot connect to external service.
-
-    Examples:
-    - Cannot reach Dagster webserver
-    - Cannot reach gRPC server
-    """
+    """Raised when an external service (webserver, gRPC server) is unreachable."""
 
     pass

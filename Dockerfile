@@ -10,7 +10,7 @@ COPY pyproject.toml README.md ./
 COPY dagster_codekit/ ./dagster_codekit/
 COPY migrations/ ./migrations/
 
-RUN pip install --no-cache-dir ".[kubernetes,postgres]"
+RUN pip install --no-cache-dir ".[postgres]"
 
 # Stage 2: runtime
 FROM python:3.11-slim AS runtime
@@ -30,7 +30,7 @@ RUN mkdir -p /opt/dagster/dagster_home && chown -R codekit:codekit /opt/dagster
 USER codekit
 WORKDIR /opt/dagster
 
-EXPOSE 8000 4000
+EXPOSE 8000
 
 HEALTHCHECK --interval=10s --timeout=3s --retries=3 \
     CMD curl -f http://localhost:8000/health/live || exit 1

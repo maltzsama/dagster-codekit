@@ -2,18 +2,14 @@
 server:
   host: 0.0.0.0
   port: 8000
-  grpc_port: 4000
-  workers: 4
 
 database:
   url: "sqlite:////opt/dagster/codekit_data/codekit.db"
 
-launcher:
-  enabled: true
-  mode: docker
-  docker:
-    network: host
-    auto_remove: true
+dagster:
+  webserver_url: "http://dagster-webserver:3000"
+  reload_verify_timeout: 30
+  reload_poll_interval: 1.0
 
 auth:
   enabled: false

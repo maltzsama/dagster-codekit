@@ -8,13 +8,13 @@ from pydantic import ValidationError
 
 from dagster_codekit.config import (
     ArgoCDBackendConfig,
-    AuthConfig,
     BackendsConfig,
     Config,
+    DagsterConfig,
     DatabaseConfig,
-    K8sConfig,
-    LauncherConfig,
+    ServerAuthConfig,
     ServerConfig,
+    WebserverAuthConfig,
     load_config,
 )
 
@@ -24,8 +24,6 @@ class TestServerConfig:
         s = ServerConfig()
         assert s.host == "0.0.0.0"
         assert s.port == 8000
-        assert s.grpc_port == 4000
-        assert s.workers == 4
 
 
 class TestDatabaseConfig:
@@ -34,59 +32,64 @@ class TestDatabaseConfig:
         assert "sqlite" in d.url
 
 
-class TestK8sConfig:
+class TestDagsterConfig:
     def test_defaults(self):
-        k = K8sConfig()
-        assert k.namespace == "dagster"
-        assert k.service_account == "dagster"
+        d = DagsterConfig()
+        assert d.webserver_url == "http://dagster-webserver:3000"
+        assert d.webserver_auth.type == "none"
 
-    def test_forward_env_vars_default(self):
-        k = K8sConfig()
-        assert "DAGSTER_POSTGRES_USER" in k.forward_env_vars
+    def test_url_requires_scheme(self):
+        with pytest.raises(ValidationError):
+            DagsterConfig(webserver_url="dagster-webserver:3000")
+
+    def test_trailing_slash_stripped(self):
+        d = DagsterConfig(webserver_url="http://dagster:3000/")
+        assert d.webserver_url == "http://dagster:3000"
 
 
-class TestLauncherConfig:
-    def test_defaults(self):
-        lc = LauncherConfig()
-        assert lc.mode == "k8s"
-        assert lc.enabled is True
+class TestWebserverAuthConfig:
+    def test_default_none(self):
+        assert WebserverAuthConfig().type == "none"
 
-    def test_docker_mode(self):
-        lc = LauncherConfig(mode="docker")
-        assert lc.mode == "docker"
-        assert lc.docker.network == "host"
-        assert lc.docker.auto_remove is True
+    def test_bearer_requires_token(self):
+        with pytest.raises(ValidationError):
+            WebserverAuthConfig(type="bearer")
+
+    def test_dagster_cloud_requires_token(self):
+        with pytest.raises(ValidationError):
+            WebserverAuthConfig(type="dagster_cloud")
+
+    def test_header_requires_name(self):
+        with pytest.raises(ValidationError):
+            WebserverAuthConfig(type="header", token="x")
 
 
 class TestArgoCDBackendConfig:
     def test_defaults(self):
         c = ArgoCDBackendConfig()
         assert c.enabled is False
-        assert c.grpc_timeout == 30
+        assert c.webhook_secret == ""
 
 
 class TestBackendsConfig:
     def test_defaults(self):
         b = BackendsConfig()
         assert b.argocd.enabled is False
+        assert b.github.enabled is False
 
 
-class TestAuthConfig:
+class TestServerAuthConfig:
     def test_defaults(self):
-        a = AuthConfig()
+        a = ServerAuthConfig()
         assert a.enabled is False
         assert a.tokens == []
 
     def test_enabled_requires_tokens(self):
         with pytest.raises(ValidationError, match="enabled"):
-            AuthConfig(enabled=True, tokens=[])
-
-    def test_enabled_default_has_empty_tokens(self):
-        a = AuthConfig(enabled=True)
-        assert a.tokens == []
+            ServerAuthConfig(enabled=True, tokens=[])
 
     def test_with_tokens(self):
-        a = AuthConfig(enabled=True, tokens=["secret1", "secret2"])
+        a = ServerAuthConfig(enabled=True, tokens=["secret1", "secret2"])
         assert len(a.tokens) == 2
 
 
@@ -96,12 +99,12 @@ class TestConfig:
         assert c.server.port == 8000
         assert c.backends.argocd.enabled is False
         assert c.auth.enabled is False
-        assert c.launcher.mode == "k8s"
+        assert c.dagster.webserver_url.startswith("http://")
 
     def test_from_dict(self):
         c = Config(server={"port": 9000})
         assert c.server.port == 9000
-        assert c.server.host == "0.0.0.0"  # default
+        assert c.server.host == "0.0.0.0"
 
 
 class TestLoadConfig:
@@ -114,65 +117,37 @@ class TestLoadConfig:
         config_yaml = """
 server:
   port: 9999
-  grpc_port: 5000
-
+dagster:
+  webserver_url: http://dagster:3000
 auth:
   enabled: false
 """
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
             f.write(config_yaml)
             f.flush()
-
             try:
                 c = load_config(f.name)
                 assert c.server.port == 9999
-                assert c.server.grpc_port == 5000
-                assert c.server.host == "0.0.0.0"  # default
+                assert c.server.host == "0.0.0.0"
+                assert c.dagster.webserver_url == "http://dagster:3000"
             finally:
                 Path(f.name).unlink()
 
-    def test_expandvars_in_auth_tokens(self):
-        """Verify that ${VAR} placeholders in auth.tokens are resolved by load_config."""
-        import os
-
+    def test_expandvars_in_auth_tokens(self, monkeypatch):
         token_value = "s3cr3t-t0k3n-fr0m-3nv"
-        os.environ["CODEKIT_AUTH_TOKENS"] = token_value
-        try:
-            config_yaml = """
+        monkeypatch.setenv("CODEKIT_AUTH_TOKENS", token_value)
+        config_yaml = """
 auth:
   enabled: true
   tokens:
     - ${CODEKIT_AUTH_TOKENS}
 """
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
-                f.write(config_yaml)
-                f.flush()
-
-            try:
-                c = load_config(f.name)
-                assert c.auth.enabled is True
-                assert len(c.auth.tokens) == 1
-                assert c.auth.tokens[0] == token_value
-            finally:
-                Path(f.name).unlink()
-        finally:
-            os.environ.pop("CODEKIT_AUTH_TOKENS", None)
-
-    def test_expandvars_without_env_var_fails_expansion(self):
-        """When ${VAR} references an unset var, expandvars leaves it as-is, which won't match."""
-        config_yaml = """
-auth:
-  enabled: true
-  tokens:
-    - ${UNSET_VAR_SHOULD_FAIL}
-"""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
             f.write(config_yaml)
             f.flush()
-
-        try:
-            c = load_config(f.name)
-            # expandvars leaves unset vars as-is, so the token is the literal string
-            assert c.auth.tokens[0] == "${UNSET_VAR_SHOULD_FAIL}"
-        finally:
-            Path(f.name).unlink()
+            try:
+                c = load_config(f.name)
+                assert c.auth.enabled is True
+                assert c.auth.tokens == [token_value]
+            finally:
+                Path(f.name).unlink()

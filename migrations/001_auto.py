@@ -1,27 +1,10 @@
 """Peewee migrations -- 001_auto.py.
 
-Some examples (model - class or model name)::
+Schema for the Option A (deploy-automation) architecture:
 
-    > Model = migrator.orm['table_name']            # Return model in current state by name
-    > Model = migrator.ModelClass                   # Return model in current state by name
-
-    > migrator.sql(sql)                             # Run custom SQL
-    > migrator.run(func, *args, **kwargs)           # Run python function with the given args
-    > migrator.create_model(Model)                  # Create a model (could be used as decorator)
-    > migrator.remove_model(model, cascade=True)    # Remove a model
-    > migrator.add_fields(model, **fields)          # Add fields to a model
-    > migrator.change_fields(model, **fields)       # Change fields
-    > migrator.remove_fields(model, *field_names, cascade=True)
-    > migrator.rename_field(model, old_field_name, new_field_name)
-    > migrator.rename_table(model, new_table_name)
-    > migrator.add_index(model, *col_names, unique=False)
-    > migrator.add_not_null(model, *field_names)
-    > migrator.add_default(model, field_name, default)
-    > migrator.add_constraint(model, name, sql)
-    > migrator.drop_index(model, *col_names)
-    > migrator.drop_not_null(model, *field_names)
-    > migrator.drop_constraints(model, *constraints)
-
+* ``codelocation`` -- registered code locations and their current image tag.
+* ``deployment``   -- deployment history (image tag + commit) used for
+  observability and rollback.
 """
 
 from contextlib import suppress
@@ -41,9 +24,7 @@ def migrate(migrator: Migrator, database: pw.Database, *, fake=False):
         id = pw.AutoField()
         name = pw.CharField(max_length=255, unique=True)
         description = pw.TextField(null=True)
-        image = pw.CharField(max_length=255)
-        namespace = pw.CharField(default='dagster', max_length=255)
-        k8s_config = pw.TextField(null=True)
+        image = pw.CharField(max_length=255, null=True)
         created_at = pw.DateTimeField()
         updated_at = pw.DateTimeField()
 
@@ -51,22 +32,23 @@ def migrate(migrator: Migrator, database: pw.Database, *, fake=False):
             table_name = "codelocation"
 
     @migrator.create_model
-    class Snapshot(pw.Model):
+    class Deployment(pw.Model):
         id = pw.AutoField()
-        location = pw.ForeignKeyField(column_name='location_id', field='id', model=migrator.orm['codelocation'])
-        content_json = pw.TextField()
-        image_tag = pw.CharField(max_length=255)
+        location = pw.ForeignKeyField(
+            column_name="location_id", field="id", model=migrator.orm["codelocation"]
+        )
+        image_tag = pw.CharField(max_length=255, null=True)
         commit_hash = pw.CharField(max_length=255, null=True)
         created_at = pw.DateTimeField()
 
         class Meta:
-            table_name = "snapshot"
-            indexes = [(('location', 'image_tag'), False)]
+            table_name = "deployment"
+            indexes = [(("location", "image_tag"), False)]
 
 
 def rollback(migrator: Migrator, database: pw.Database, *, fake=False):
     """Write your rollback migrations here."""
 
-    migrator.remove_model('snapshot')
+    migrator.remove_model("deployment")
 
-    migrator.remove_model('codelocation')
+    migrator.remove_model("codelocation")

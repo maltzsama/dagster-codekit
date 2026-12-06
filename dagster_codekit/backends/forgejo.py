@@ -1,11 +1,12 @@
 """Forgejo (Gitea fork) CI/CD webhook backend.
 
-Supports two payload modes:
-- custom: a simple JSON payload sent from a Forgejo Actions workflow step
-  after build/push succeeds. Authenticated via HMAC-SHA256 over body.
-- native: Forgejo's native webhook payload (workflow_job or package events).
+Two payload modes:
 
-Authentication via X-Forgejo-Webhook-Secret header using HMAC-SHA256.
+* ``custom`` -- a simple JSON payload posted from a Forgejo Actions step after a
+  build/push succeeds. Authenticated via a shared secret header.
+* ``native`` -- Forgejo's native webhook payload.
+
+Both produce reload events (``location_name`` + gRPC target in metadata).
 """
 
 import hmac
@@ -15,24 +16,21 @@ import structlog
 from starlette.requests import Request
 
 from dagster_codekit import DeploymentEvent
+from dagster_codekit.config import ForgejoBackendConfig
 from dagster_codekit.core.exceptions import AuthenticationError, ConfigurationError
 from dagster_codekit.core.interfaces import BackendPlugin
-from dagster_codekit.utils.health import wait_for_grpc_server
 
 logger = structlog.get_logger()
 
 
 class ForgejoBackend(BackendPlugin):
-
-    def __init__(self, config):
-        from dagster_codekit.config import ForgejoBackendConfig
-
-        self.config: ForgejoBackendConfig = config
+    def __init__(self, config: ForgejoBackendConfig):
+        self.config = config
 
     def name(self) -> str:
         return "forgejo"
 
-    def validate_signature(self, request: Request) -> bool:
+    def validate_signature(self, request: Request, body: bytes = b"") -> bool:
         secret = self.config.webhook_secret
         if not secret:
             raise ConfigurationError("Forgejo backend enabled but no webhook_secret configured")
@@ -46,10 +44,19 @@ class ForgejoBackend(BackendPlugin):
 
         return True
 
-    async def parse_event(self, payload: dict[str, Any]) -> DeploymentEvent | None:
+    async def parse_event(self, payload: dict[str, Any]) -> list[DeploymentEvent]:
         if self.config.payload_mode == "custom":
-            return self._parse_custom_payload(payload)
-        return self._parse_native_payload(payload)
+            event = self._parse_custom_payload(payload)
+        else:
+            event = self._parse_native_payload(payload)
+        return [event] if event else []
+
+    def _grpc_metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
+        metadata: dict[str, Any] = {}
+        if payload.get("grpc_host"):
+            metadata["grpc_host"] = payload["grpc_host"]
+            metadata["grpc_port"] = int(payload.get("grpc_port", 4000))
+        return metadata
 
     def _parse_custom_payload(self, payload: dict[str, Any]) -> DeploymentEvent | None:
         location_name = payload.get("location_name")
@@ -68,11 +75,11 @@ class ForgejoBackend(BackendPlugin):
             location_name=location_name,
             image_tag=image_tag,
             commit_hash=payload.get("commit_hash"),
-            k8s_config=payload.get("k8s_config", {}),
             metadata={
                 "source": "forgejo",
                 "repository": payload.get("repository", ""),
                 "forgejo_actor": payload.get("actor", ""),
+                **self._grpc_metadata(payload),
             },
         )
 
@@ -86,11 +93,7 @@ class ForgejoBackend(BackendPlugin):
         repo_full_name = repo.get("full_name", "")
 
         package = payload.get("package", {})
-        location_name = (
-            package.get("name")
-            or repo.get("name")
-            or payload.get("location_name")
-        )
+        location_name = package.get("name") or repo.get("name") or payload.get("location_name")
         if not location_name:
             raise ConfigurationError(
                 "Forgejo native payload missing location name. "
@@ -111,14 +114,6 @@ class ForgejoBackend(BackendPlugin):
                 "source": "forgejo",
                 "repository": repo_full_name,
                 "forgejo_action": action,
+                **self._grpc_metadata(payload),
             },
-        )
-
-    async def wait_ready(self, event: DeploymentEvent) -> bool:
-        return await wait_for_grpc_server(
-            host=event.metadata.get("grpc_host", ""),
-            port=event.metadata.get("grpc_port", 4000),
-            timeout=self.config.grpc_timeout,
-            use_tls=self.config.grpc_tls,
-            check_interval=self.config.check_interval,
         )
